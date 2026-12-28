@@ -626,7 +626,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
     let tok = tokenizer::Tokenizer::from_gguf(&head)?;
     if head.get("general.architecture").and_then(|v| v.as_str()) == Some(deepseek::ARCH) {
         let probe = crate::hw::probe();
-        let (index, vram) = probe.compute_gpu().map(|g| (g.index, g.usable_vram_bytes())).unwrap_or((0, 0));
+        let (index, vram) = probe.compute_gpu().map(|g| (g.index, probe.gpu_budget_bytes(g))).unwrap_or((0, 0));
         let deep = Deep::open(&path, index, vram, context, read_usage(&usage_path, deepseek::LAYERS, deepseek::NEXP), &tok, true)?;
         return Ok((Engine { model: None, gpu: std::sync::Mutex::new(None), deep: Some(Mutex::new(deep)), tok, usage_path, turbo, slow: None }, used));
     }
@@ -636,7 +636,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
         None
     } else {
         let probe = crate::hw::probe();
-        match probe.compute_gpu().map(|g| (g.index, g.usable_vram_bytes())) {
+        match probe.compute_gpu().map(|g| (g.index, probe.gpu_budget_bytes(g))) {
             Some((i, full)) => {
                 let step: u64 = 384 << 20;
                 let mut cut: u64 = 0;
@@ -679,7 +679,7 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
                 }
             }
             None => {
-                slow = Some("no dedicated graphics card with Vulkan was found".into());
+                slow = Some("no supported Vulkan GPU was found".into());
                 None
             }
         }

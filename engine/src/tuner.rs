@@ -30,9 +30,12 @@ const MAX_DISK_SHARE: f64 = 0.06;
 impl Budget {
     pub fn from(hw: &HwReport, bench: Option<&BenchReport>) -> Budget {
         let gpu = hw.compute_gpu();
-        let usable_vram_gib = gpu.map(|g| g.usable_vram_bytes() as f64 / GIB).unwrap_or(0.0);
+        // An integrated GPU has no memory of its own: gpu_budget_bytes() caps it to a share of
+        // system RAM, and that share has to come out of the RAM budget rather than be counted twice.
+        let usable_vram_gib = gpu.map(|g| hw.gpu_budget_bytes(g) as f64 / GIB).unwrap_or(0.0);
         let cpu_only = gpu.is_none() || usable_vram_gib < 2.5;
         let ram_total_gib = hw.ram.total_bytes as f64 / GIB;
+        let shared_memory = gpu.map(|g| g.integrated && !cfg!(target_os = "macos")).unwrap_or(false);
 
         let est_ram_bw = {
             let mts = hw.ram.speed_mts() as f64;
@@ -43,7 +46,11 @@ impl Budget {
             cpu_only,
             usable_vram_gib,
             ram_total_gib,
-            ram_budget_gib: (ram_total_gib - RAM_RESERVED_GIB).max(2.0),
+            ram_budget_gib: if shared_memory {
+                ((ram_total_gib - RAM_RESERVED_GIB).max(2.0) - usable_vram_gib).max(2.0)
+            } else {
+                (ram_total_gib - RAM_RESERVED_GIB).max(2.0)
+            },
             gpu_bw_gbs: gb.map(|g| g.vram_bw_gbs).filter(|v| *v > 1.0).unwrap_or(250.0),
             ram_bw_gbs: bench.map(|b| b.ram_read_gbs).filter(|v| *v > 1.0).unwrap_or(est_ram_bw),
             pcie_gbs: gb.map(|g| g.h2d_gbs).filter(|v| *v > 0.1).unwrap_or(12.0),
@@ -299,9 +306,11 @@ pub fn tier(hw: &HwReport, b: &Budget) -> Tier {
         "16gb+"
     };
     let ram = (hw.ram.installed_bytes as f64 / GIB).round();
+    let integrated = hw.compute_gpu().map(|g| g.integrated).unwrap_or(false) && !cfg!(target_os = "macos");
     let headline = match gpu_class {
         _ if cfg!(target_os = "macos") => format!("{} · {ram:.0}GB unified memory", hw.cpu.brand),
         "cpu" => format!("CPU-only PC · {ram:.0}GB RAM"),
+        c if integrated => format!("{} iGPU · {ram:.0}GB RAM", c.to_uppercase()),
         c => format!("{} GPU · {ram:.0}GB RAM", c.to_uppercase()),
     };
     Tier { gpu_class, headline, primary_target: gpu_class == "8gb" }
@@ -312,7 +321,8 @@ fn warnings(hw: &HwReport, b: &Budget) -> Vec<Json> {
     let mut add = |level: &str, title: &str, text: String| {
         w.push(Json::obj().set("level", level).set("title", title).set("text", text));
     };
-    if b.measured && !b.cpu_only && b.pcie_gbs < 9.0 {
+    let integrated = hw.compute_gpu().map(|g| g.integrated).unwrap_or(false) && !cfg!(target_os = "macos");
+    if b.measured && !b.cpu_only && !integrated && b.pcie_gbs < 9.0 {
         add(
             "info",
             "Narrow GPU link",
@@ -354,6 +364,13 @@ fn warnings(hw: &HwReport, b: &Budget) -> Vec<Json> {
         }
         if g.vendor_id == 0x10DE {
             add("info", "NVIDIA GPU", "Running on Vulkan today; the CUDA fast path arrives in a later phase.".to_string());
+        }
+        if integrated {
+            add(
+                "info",
+                "Integrated graphics",
+                "Your graphics is built into the processor and borrows system memory, so token speed is limited by RAM speed and only the smaller model packs will fit comfortably.".to_string(),
+            );
         }
     }
     w

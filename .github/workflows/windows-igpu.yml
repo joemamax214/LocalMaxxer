@@ -1,0 +1,94 @@
+name: Windows build (Intel iGPU fork)
+
+on:
+  push:
+    branches: [igpu-intel]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GLSLANG: "16.6.0"
+  TAG: v0.3.0-igpu
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: glslang (shader compiler)
+        shell: pwsh
+        run: |
+          $name = "glslang-$env:GLSLANG-windows-x86_64-release.zip"
+          $url = "https://github.com/KhronosGroup/glslang/releases/download/$env:GLSLANG/$name"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\glslang.zip" -UseBasicParsing
+          Expand-Archive "$env:RUNNER_TEMP\glslang.zip" -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\glslang" -Recurse -Filter glslang.exe | Select-Object -First 1).FullName
+          if (-not $exe) { throw "glslang.exe not found in the archive" }
+          Write-Host "glslang: $exe"
+          "LMX_GLSLANG=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Device selection unit tests
+        working-directory: engine
+        run: cargo test hw::tests -- --nocapture
+
+      - name: Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Build engine, app and installer
+        shell: powershell
+        run: ./scripts/package-windows.ps1
+
+      - name: List what was built
+        shell: pwsh
+        run: Get-ChildItem release | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Software Vulkan smoke test (Mesa lavapipe)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $rel = Invoke-RestMethod 'https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest' -Headers @{ 'User-Agent' = 'lmx-ci' }
+          $asset = $rel.assets | Where-Object { $_.name -like '*.7z' } | Select-Object -First 1
+          if (-not $asset) { Write-Host 'no mesa archive found'; exit 0 }
+          Write-Host "mesa archive: $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\mesa.7z" -UseBasicParsing
+          & 'C:\Program Files\7-Zip\7z.exe' x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
+          $icd = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'lvp_icd*.json' | Select-Object -First 1
+          if (-not $icd) { Write-Host 'lavapipe ICD not found in the mesa archive'; exit 0 }
+          $dll = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'vulkan-1.dll' | Select-Object -First 1
+          $exeDir = 'engine\target\release'
+          if (-not (Test-Path "$exeDir\lmx-engine.exe")) { Write-Host 'engine binary missing'; exit 0 }
+          if ($dll) { Copy-Item $dll.FullName "$exeDir\vulkan-1.dll" -Force }
+          Copy-Item $icd.FullName "$exeDir\" -Force
+          $env:VK_ICD_FILENAMES = (Join-Path $exeDir $icd.Name)
+          $env:VK_DRIVER_FILES = $env:VK_ICD_FILENAMES
+          Write-Host "ICD: $env:VK_ICD_FILENAMES"
+          Write-Host '--- probe with default settings ---'
+          & ".\$exeDir\lmx-engine.exe" probe
+          Write-Host '--- probe with LMX_IGPU=1 (a software device must still be rejected) ---'
+          $env:LMX_IGPU = '1'
+          & ".\$exeDir\lmx-engine.exe" probe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalMaxxer-windows-x64-igpu
+          path: |
+            release/LocalMaxxer-Win64-Setup.exe
+            release/LocalMaxxer-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Publish the installer on this fork's releases
+        if: success()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title "LocalMaxxer 0.3.0 + Intel integrated GPU (fork build)" --notes "Fork build of LocalMaxxer with integrated-GPU support enabled. Not built or tested on Intel hardware; see the fork's README note."
+          }
+          gh release upload $env:TAG release/LocalMaxxer-Win64-Setup.exe release/LocalMaxxer-windows-x64.zip --clobber
