@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# One build per branch at a time: an older run must never overwrite the release
+# assets of a newer commit.
+concurrency:
+  group: windows-igpu-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   GLSLANG: "16.6.0"
   TAG: v0.3.0-igpu
