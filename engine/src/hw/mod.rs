@@ -39,7 +39,7 @@ impl HwReport {
         Json::obj()
             .set("cpu", self.cpu.to_json())
             .set("ram", self.ram.to_json())
-            .set("gpus", self.gpus.iter().map(|g| g.to_json(if g.integrated { Some(self.gpu_budget_bytes(g)) } else { None })).collect::<Vec<_>>())
+            .set("gpus", self.gpus.iter().map(|g| g.to_json()).collect::<Vec<_>>())
             .set("primary_gpu", self.primary_gpu().map(|g| g.index))
             .set("gpu_error", self.gpu_error.clone())
     }

@@ -628,8 +628,8 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
         let probe = crate::hw::probe();
         // DeepSeek needs a 236 GB download and a large dedicated card and has no CPU/disk
         // fallback, so an integrated-only machine gets a plain answer instead of a bad load.
-        if probe.primary_gpu().map(|g| g.integrated).unwrap_or(false) {
-            return Err("DeepSeek V4.1 Flash needs a dedicated graphics card. On integrated graphics pick Qwen 4 Compact or LFM2.5 instead.".into());
+        if !cfg!(target_os = "macos") && probe.primary_gpu().map(|g| g.integrated).unwrap_or(false) {
+            return Err("DeepSeek V4.1 Flash needs a dedicated graphics card. On integrated graphics pick a smaller model such as LFM2.5 instead.".into());
         }
         let (index, vram) = probe.compute_gpu().map(|g| (g.index, probe.gpu_budget_bytes(g))).unwrap_or((0, 0));
         let deep = Deep::open(&path, index, vram, context, read_usage(&usage_path, deepseek::LAYERS, deepseek::NEXP), &tok, true)?;
