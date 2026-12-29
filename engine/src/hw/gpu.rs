@@ -82,7 +82,9 @@ impl GpuInfo {
         }
     }
 
-    pub fn to_json(&self) -> Json {
+    /// `budget_override` replaces the reported VRAM figure, which the UI uses for its fit
+    /// checks: on an integrated GPU the shared heap is not memory the model may claim.
+    pub fn to_json(&self, budget_override: Option<u64>) -> Json {
         Json::obj()
             .set("index", self.index)
             .set("name", &self.name)
@@ -93,7 +95,7 @@ impl GpuInfo {
             .set("integrated", self.integrated)
             .set("vulkan", &self.api_version)
             .set("driver", &self.driver)
-            .set("vram_gb", self.vram_bytes as f64 / 1073741824.0)
+            .set("vram_gb", budget_override.unwrap_or(self.vram_bytes) as f64 / 1073741824.0)
             .set("vram_budget_gb", self.vram_budget_bytes.map(|b| b as f64 / 1073741824.0))
             .set("vram_used_gb", self.vram_used_bytes.map(|b| b as f64 / 1073741824.0))
             .set("usable_vram_gb", self.usable_vram_bytes() as f64 / 1073741824.0)

@@ -294,7 +294,7 @@ pub struct Tier {
 }
 
 pub fn tier(hw: &HwReport, b: &Budget) -> Tier {
-    let vram = hw.compute_gpu().map(|g| g.vram_bytes as f64 / GIB).unwrap_or(0.0);
+    let vram = hw.compute_gpu().map(|g| hw.gpu_budget_bytes(g) as f64 / GIB).unwrap_or(0.0);
     let gpu_class = if b.cpu_only {
         "cpu"
     } else if vram < 5.0 {

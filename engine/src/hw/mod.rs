@@ -21,7 +21,11 @@ impl HwReport {
 
     pub fn compute_gpu(&self) -> Option<&gpu::GpuInfo> {
         let igpu = std::env::var("LMX_IGPU").ok();
-        self.primary_gpu().filter(|g| gpu_eligible(g, self.ram.total_bytes, igpu.as_deref()))
+        self.primary_gpu().filter(|g| {
+            // A forced iGPU on a machine without the RAM to back it must not disagree with the
+            // tuner, which calls anything under 2.5 GiB usable CPU-only.
+            gpu_eligible(g, self.ram.total_bytes, igpu.as_deref()) && (g.discrete || self.gpu_budget_bytes(g) >= (5u64 << 29))
+        })
     }
 
     /// Memory the GPU path may claim. A discrete card has its own pool; an integrated GPU
@@ -35,7 +39,7 @@ impl HwReport {
         Json::obj()
             .set("cpu", self.cpu.to_json())
             .set("ram", self.ram.to_json())
-            .set("gpus", self.gpus.iter().map(|g| g.to_json()).collect::<Vec<_>>())
+            .set("gpus", self.gpus.iter().map(|g| g.to_json(if g.integrated { Some(self.gpu_budget_bytes(g)) } else { None })).collect::<Vec<_>>())
             .set("primary_gpu", self.primary_gpu().map(|g| g.index))
             .set("gpu_error", self.gpu_error.clone())
     }

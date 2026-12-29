@@ -6,15 +6,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   GLSLANG: "16.6.0"
   TAG: v0.3.0-igpu
+  MESA_TAG: "26.3.3"
+  MESA_ASSET: mesa3d-26.3.3-release-msvc.7z
+  MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
 
 jobs:
   windows-x64:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +32,6 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\glslang.zip" -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
           $exe = (Get-ChildItem "$env:RUNNER_TEMP\glslang" -Recurse -Filter glslang.exe | Select-Object -First 1).FullName
           if (-not $exe) { throw "glslang.exe not found in the archive" }
-          Write-Host "glslang: $exe"
           "LMX_GLSLANG=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Device selection unit tests
@@ -46,43 +50,6 @@ jobs:
         shell: pwsh
         run: Get-ChildItem release | Select-Object Name, Length | Format-Table -AutoSize
 
-      - name: Software Vulkan smoke test (Mesa lavapipe)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $rel = Invoke-RestMethod 'https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest' -Headers @{ 'User-Agent' = 'lmx-ci' }
-          $asset = $rel.assets | Where-Object { $_.name -like 'mesa3d-*-release-msvc.7z' } | Select-Object -First 1
-          if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -like '*.7z' -and $_.name -notlike '*debug*' } | Select-Object -First 1 }
-          if (-not $asset) { throw 'no usable mesa archive in the latest release' }
-          Write-Host "mesa archive: $($asset.name)"
-          Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\mesa.7z" -UseBasicParsing
-          & 'C:\Program Files\7-Zip\7z.exe' x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
-          $icd = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'lvp_icd*.json' | Select-Object -First 1
-          if (-not $icd) { throw 'lavapipe ICD not found in the mesa archive' }
-          $exeDir = 'engine\target\release'
-          if (-not (Test-Path "$exeDir\lmx-engine.exe")) { throw 'engine binary missing' }
-          Copy-Item (Join-Path $icd.DirectoryName '*') $exeDir -Recurse -Force
-          $env:VK_ICD_FILENAMES = (Join-Path $exeDir $icd.Name)
-          $env:VK_DRIVER_FILES = $env:VK_ICD_FILENAMES
-          Write-Host "ICD: $env:VK_ICD_FILENAMES"
-
-          Write-Host '--- probe with default settings ---'
-          $plain = (& ".\$exeDir\lmx-engine.exe" probe | Out-String)
-          Write-Host $plain
-          $p = $plain | ConvertFrom-Json
-          if (-not $p.hw.gpus -or $p.hw.gpus.Count -lt 1) { throw 'the software Vulkan device was not enumerated at all, so this run proves nothing' }
-          Write-Host "enumerated $($p.hw.gpus.Count) Vulkan device(s): $(($p.hw.gpus | ForEach-Object { $_.name }) -join ', ')"
-          if ($p.plan.tier.gpu_class -ne 'cpu') { throw "a software device must not be selected, but the plan says $($p.plan.tier.gpu_class)" }
-
-          Write-Host '--- probe with LMX_IGPU=1 ---'
-          $env:LMX_IGPU = '1'
-          $forced = (& ".\$exeDir\lmx-engine.exe" probe | Out-String)
-          Write-Host $forced
-          $f = $forced | ConvertFrom-Json
-          if ($f.plan.tier.gpu_class -ne 'cpu') { throw "LMX_IGPU=1 must still reject a software device, but the plan says $($f.plan.tier.gpu_class)" }
-          Write-Host 'lavapipe enumerated and rejected as intended in both modes'
-
       - uses: actions/upload-artifact@v4
         with:
           name: LocalMaxxer-windows-x64-igpu
@@ -92,13 +59,69 @@ jobs:
           if-no-files-found: error
 
       - name: Publish the installer on this fork's releases
-        if: success()
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $notes = @"
+          Fork build of LocalMaxxer 0.3.0 with Vulkan compute enabled on capable integrated GPUs (Intel Iris Xe and similar), built from $env:GITHUB_SHA.
+
+          It has not been run on Intel graphics hardware. CI proves the engine builds, the device-selection unit tests pass, and a software Vulkan device is still rejected. Whether it runs, and how fast, on an Iris Xe laptop is unproven until it is tried there. No speed figures are claimed.
+
+          Licensed MIT, same terms and attribution as upstream. This is a fork of LocalMaxxer/LocalMaxxer; no changes were sent upstream.
+          "@
           gh release view $env:TAG 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:TAG --title "LocalMaxxer 0.3.0 + Intel integrated GPU (fork build)" --notes "Fork build of LocalMaxxer with integrated-GPU support enabled. Not built or tested on Intel hardware; see the fork's README note."
+            gh release create $env:TAG --target $env:GITHUB_SHA --title "LocalMaxxer 0.3.0 + Intel integrated GPU (fork build)" --notes $notes
           }
           gh release upload $env:TAG release/LocalMaxxer-Win64-Setup.exe release/LocalMaxxer-windows-x64.zip --clobber
+
+  software-vulkan-smoke:
+    runs-on: windows-latest
+    needs: windows-x64
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LocalMaxxer-windows-x64-igpu
+          path: dist
+
+      - name: Unpack the portable build
+        shell: pwsh
+        run: |
+          Expand-Archive dist/LocalMaxxer-windows-x64.zip -DestinationPath app -Force
+          $exe = Get-ChildItem app -Recurse -Filter lmx-engine.exe | Select-Object -First 1
+          if (-not $exe) { throw 'lmx-engine.exe is not in the packaged build' }
+          "ENGINE_DIR=$($exe.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Pinned Mesa lavapipe
+        shell: pwsh
+        run: |
+          $url = "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA_TAG/$env:MESA_ASSET"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\mesa.7z" -UseBasicParsing
+          $got = (Get-FileHash "$env:RUNNER_TEMP\mesa.7z" -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:MESA_SHA256) { throw "Mesa archive hash mismatch: $got" }
+          & 'C:\Program Files\7-Zip\7z.exe' x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
+          $icd = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'lvp_icd*.json' | Select-Object -First 1
+          if (-not $icd) { throw 'lavapipe ICD not found in the pinned Mesa archive' }
+          Copy-Item (Join-Path $icd.DirectoryName '*') $env:ENGINE_DIR -Recurse -Force
+          "VK_ICD_FILENAMES=$(Join-Path $env:ENGINE_DIR $icd.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VK_DRIVER_FILES=$(Join-Path $env:ENGINE_DIR $icd.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Probe with the software device present
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $plain = (& "$env:ENGINE_DIR\lmx-engine.exe" probe | Out-String)
+          Write-Host $plain
+          $p = $plain | ConvertFrom-Json
+          if (-not $p.hw.gpus -or $p.hw.gpus.Count -lt 1) { throw 'the software Vulkan device was not enumerated, so this run proves nothing' }
+          Write-Host "enumerated: $(($p.hw.gpus | ForEach-Object { $_.name }) -join ', ')"
+          if ($p.plan.tier.gpu_class -ne 'cpu') { throw "a software device must never be selected, but the plan says $($p.plan.tier.gpu_class)" }
+          $env:LMX_IGPU = '1'
+          $forced = (& "$env:ENGINE_DIR\lmx-engine.exe" probe | Out-String)
+          Write-Host $forced
+          $f = $forced | ConvertFrom-Json
+          if ($f.plan.tier.gpu_class -ne 'cpu') { throw "LMX_IGPU=1 must still reject a software device, but the plan says $($f.plan.tier.gpu_class)" }
+          Write-Host 'the packaged engine starts, enumerates Vulkan, and never picks a software device'
