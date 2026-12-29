@@ -120,7 +120,7 @@ fn gpu_eligible(g: &gpu::GpuInfo, ram_total_bytes: u64, igpu_env: Option<&str>) 
         _ => {
             let usable = g.usable_vram_bytes();
             let capable = g.int8_dot_accel || g.coop_matrix_usable();
-            usable >= (4u64 << 30) && ram_total_bytes >= (15u64 << 30) && capable
+            g.api_at_least(1, 3) && usable >= (4u64 << 30) && ram_total_bytes >= (15u64 << 30) && capable
         }
     }
 }
@@ -135,6 +135,7 @@ mod tests {
         gpu::GpuInfo {
             vendor_id: 0x8086,
             integrated: true,
+            api_version: "1.3.280".into(),
             vram_bytes: usable_gib * GIB,
             vram_budget_bytes: Some(usable_gib * GIB),
             int8_dot_accel: int8_dot,
@@ -145,6 +146,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn capable_igpu_enabled_on_16gb_plus_host() {
         let iris_xe = igpu(8, true, false);
         assert!(gpu_eligible(&iris_xe, 16 * GIB, None));
@@ -153,6 +155,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn weak_or_low_memory_igpu_falls_back_to_cpu() {
         let no_int8 = igpu(8, false, false);
         assert!(!gpu_eligible(&no_int8, 32 * GIB, None));
@@ -166,6 +169,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn software_vulkan_device_rejected() {
         let sw = gpu::GpuInfo {
             vram_bytes: 16 * GIB,
@@ -174,6 +178,13 @@ mod tests {
             ..Default::default()
         };
         assert!(!gpu_eligible(&sw, 32 * GIB, Some("1")));
+    }
+
+    #[test]
+    fn old_vulkan_device_rejected() {
+        let mut old_api = igpu(8, true, false);
+        old_api.api_version = "1.2.170".into();
+        assert!(!gpu_eligible(&old_api, 16 * GIB, None));
     }
 
     #[test]

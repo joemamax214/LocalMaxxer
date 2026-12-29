@@ -50,28 +50,38 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
+          $ErrorActionPreference = 'Stop'
           $rel = Invoke-RestMethod 'https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest' -Headers @{ 'User-Agent' = 'lmx-ci' }
-          $asset = $rel.assets | Where-Object { $_.name -like '*.7z' } | Select-Object -First 1
-          if (-not $asset) { Write-Host 'no mesa archive found'; exit 0 }
+          $asset = $rel.assets | Where-Object { $_.name -like 'mesa3d-*-release-msvc.7z' } | Select-Object -First 1
+          if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -like '*.7z' -and $_.name -notlike '*debug*' } | Select-Object -First 1 }
+          if (-not $asset) { throw 'no usable mesa archive in the latest release' }
           Write-Host "mesa archive: $($asset.name)"
           Invoke-WebRequest $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\mesa.7z" -UseBasicParsing
           & 'C:\Program Files\7-Zip\7z.exe' x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
           $icd = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'lvp_icd*.json' | Select-Object -First 1
-          if (-not $icd) { Write-Host 'lavapipe ICD not found in the mesa archive'; exit 0 }
-          $dll = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter 'vulkan-1.dll' | Select-Object -First 1
+          if (-not $icd) { throw 'lavapipe ICD not found in the mesa archive' }
           $exeDir = 'engine\target\release'
-          if (-not (Test-Path "$exeDir\lmx-engine.exe")) { Write-Host 'engine binary missing'; exit 0 }
-          if ($dll) { Copy-Item $dll.FullName "$exeDir\vulkan-1.dll" -Force }
-          Copy-Item $icd.FullName "$exeDir\" -Force
+          if (-not (Test-Path "$exeDir\lmx-engine.exe")) { throw 'engine binary missing' }
+          Copy-Item (Join-Path $icd.DirectoryName '*') $exeDir -Recurse -Force
           $env:VK_ICD_FILENAMES = (Join-Path $exeDir $icd.Name)
           $env:VK_DRIVER_FILES = $env:VK_ICD_FILENAMES
           Write-Host "ICD: $env:VK_ICD_FILENAMES"
+
           Write-Host '--- probe with default settings ---'
-          & ".\$exeDir\lmx-engine.exe" probe
-          Write-Host '--- probe with LMX_IGPU=1 (a software device must still be rejected) ---'
+          $plain = (& ".\$exeDir\lmx-engine.exe" probe | Out-String)
+          Write-Host $plain
+          $p = $plain | ConvertFrom-Json
+          if (-not $p.hw.gpus -or $p.hw.gpus.Count -lt 1) { throw 'the software Vulkan device was not enumerated at all, so this run proves nothing' }
+          Write-Host "enumerated $($p.hw.gpus.Count) Vulkan device(s): $(($p.hw.gpus | ForEach-Object { $_.name }) -join ', ')"
+          if ($p.plan.tier.gpu_class -ne 'cpu') { throw "a software device must not be selected, but the plan says $($p.plan.tier.gpu_class)" }
+
+          Write-Host '--- probe with LMX_IGPU=1 ---'
           $env:LMX_IGPU = '1'
-          & ".\$exeDir\lmx-engine.exe" probe
+          $forced = (& ".\$exeDir\lmx-engine.exe" probe | Out-String)
+          Write-Host $forced
+          $f = $forced | ConvertFrom-Json
+          if ($f.plan.tier.gpu_class -ne 'cpu') { throw "LMX_IGPU=1 must still reject a software device, but the plan says $($f.plan.tier.gpu_class)" }
+          Write-Host 'lavapipe enumerated and rejected as intended in both modes'
 
       - uses: actions/upload-artifact@v4
         with:

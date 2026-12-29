@@ -65,6 +65,15 @@ impl GpuInfo {
         }
     }
 
+    /// The engine's shaders are compiled for Vulkan 1.3, so a device that reports an older
+    /// API version is not usable for compute no matter how much memory it has.
+    pub fn api_at_least(&self, major: u32, minor: u32) -> bool {
+        let mut it = self.api_version.split('.');
+        let ma: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let mi: u32 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        (ma, mi) >= (major, minor)
+    }
+
     pub fn usable_vram_bytes(&self) -> u64 {
         let heap = self.vram_bytes;
         match (self.vram_budget_bytes, self.vram_used_bytes) {

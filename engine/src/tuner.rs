@@ -14,6 +14,7 @@ pub struct Budget {
     pub ram_bw_gbs: f64,
     pub pcie_gbs: f64,
     pub measured: bool,
+    pub shared_memory: bool,
 }
 
 const VRAM_RUNTIME_GIB: f64 = 0.75;
@@ -55,6 +56,7 @@ impl Budget {
             ram_bw_gbs: bench.map(|b| b.ram_read_gbs).filter(|v| *v > 1.0).unwrap_or(est_ram_bw),
             pcie_gbs: gb.map(|g| g.h2d_gbs).filter(|v| *v > 0.1).unwrap_or(12.0),
             measured: bench.is_some(),
+            shared_memory,
         }
     }
 
@@ -68,6 +70,7 @@ impl Budget {
             .set("ram_bw_gbs", self.ram_bw_gbs)
             .set("pcie_gbs", self.pcie_gbs)
             .set("measured", self.measured)
+            .set("shared_memory", self.shared_memory)
     }
 }
 
@@ -112,7 +115,7 @@ pub fn plan_model(m: &ModelSpec, pack: &Pack, b: &Budget) -> Option<Plan> {
 
 fn deep_plan(v: &catalog::Variant, b: &Budget) -> Option<Plan> {
     let vram = (b.usable_vram_gib * GIB) as u64;
-    if cfg!(target_os = "macos") || b.cpu_only || !crate::deepseek::fits(vram) || b.ram_total_gib < 13.0 {
+    if cfg!(target_os = "macos") || b.cpu_only || b.shared_memory || !crate::deepseek::fits(vram) || b.ram_total_gib < 13.0 {
         return None;
     }
     let ram = (b.ram_total_gib * 0.75 - 4.5).clamp(1.5, 110.0);
@@ -479,6 +482,7 @@ pub fn simulate(vram: f64, ram: f64, gpu_bw: f64, ram_bw: f64, pcie: f64) -> Str
         gpu_bw_gbs: gpu_bw,
         ram_bw_gbs: ram_bw,
         pcie_gbs: pcie,
+        shared_memory: false,
         measured: true,
     };
     let mut out = format!(

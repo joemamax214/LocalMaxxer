@@ -626,7 +626,9 @@ pub fn load(id: &str, threads: usize, context: usize, prefer: Option<&str>, turb
     let tok = tokenizer::Tokenizer::from_gguf(&head)?;
     if head.get("general.architecture").and_then(|v| v.as_str()) == Some(deepseek::ARCH) {
         let probe = crate::hw::probe();
-        let (index, vram) = probe.compute_gpu().map(|g| (g.index, probe.gpu_budget_bytes(g))).unwrap_or((0, 0));
+        // DeepSeek needs a 236 GB download and a large dedicated card; an integrated GPU is
+        // never a sensible target for it, so it stays on the CPU/disk path there.
+        let (index, vram) = probe.compute_gpu().filter(|g| !g.integrated).map(|g| (g.index, probe.gpu_budget_bytes(g))).unwrap_or((0, 0));
         let deep = Deep::open(&path, index, vram, context, read_usage(&usage_path, deepseek::LAYERS, deepseek::NEXP), &tok, true)?;
         return Ok((Engine { model: None, gpu: std::sync::Mutex::new(None), deep: Some(Mutex::new(deep)), tok, usage_path, turbo, slow: None }, used));
     }
